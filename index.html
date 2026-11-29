@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What's in this photo?</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --cobalt: #2433d9;
+    --ink: #12163a;
+    --paper: #ffffff;
+    --mist: #e8ebff;
+    --sun: #ffd23f;
+    --radius: 20px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--cobalt); color: var(--ink);
+    font-family: 'DM Sans', Arial, sans-serif; padding: 32px 20px 48px;
+  }
+  header { max-width: 980px; margin: 0 auto 28px; color: #fff; }
+  h1 {
+    font-family: 'Bricolage Grotesque', Arial Black, sans-serif; font-weight: 800;
+    font-size: clamp(34px, 6vw, 60px); line-height: 1.02; margin: 0 0 10px; letter-spacing: -0.02em;
+  }
+  header p { margin: 0; font-size: 18px; max-width: 52ch; opacity: .9; }
+  main {
+    max-width: 980px; margin: 0 auto; display: grid; grid-template-columns: 1.1fr 1fr; gap: 20px;
+  }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--paper); border-radius: var(--radius); padding: 22px; }
+
+  #drop {
+    position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    min-height: 340px; border: 3px dashed var(--cobalt); border-radius: 14px; background: var(--mist);
+    cursor: pointer; text-align: center; overflow: hidden; transition: background .2s, border-color .2s;
+  }
+  #drop.ready:hover, #drop.over { background: #d6dbff; }
+  #drop.locked { cursor: progress; opacity: .7; }
+  #drop strong { font-family: 'Bricolage Grotesque', sans-serif; font-size: 24px; display: block; margin-bottom: 6px; }
+  #drop span { font-size: 15px; color: #4a4f7a; }
+  #preview { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; }
+  #drop.has-image { border-style: solid; }
+  #drop.has-image .hint { display: none; }
+  #drop:focus-visible, .again:focus-visible { outline: 4px solid var(--sun); outline-offset: 3px; }
+
+  #status {
+    display: inline-block; font-size: 14px; font-weight: 500; padding: 6px 12px; border-radius: 99px;
+    background: var(--mist); margin-bottom: 18px;
+  }
+  #status.ok { background: #d9f7d9; }
+  #status.err { background: #ffd9d9; }
+
+  .guess-label { font-size: 15px; color: #4a4f7a; margin: 0 0 4px; }
+  .guess {
+    font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: clamp(30px, 5vw, 42px);
+    line-height: 1.05; margin: 0 0 6px; text-transform: capitalize; overflow-wrap: anywhere;
+  }
+  .guess-pct { display: inline-block; background: var(--sun); font-weight: 700; padding: 4px 12px; border-radius: 99px; margin-bottom: 22px; }
+  .row { margin: 12px 0; }
+  .row-top { display: flex; justify-content: space-between; gap: 12px; font-size: 15px; margin-bottom: 5px; }
+  .row-top span:first-child { text-transform: capitalize; }
+  .track { background: var(--mist); border-radius: 99px; height: 10px; overflow: hidden; }
+  .fill { height: 100%; background: var(--cobalt); border-radius: 99px; width: 0; transition: width .5s ease-out; }
+  .empty { color: #4a4f7a; margin: 0; line-height: 1.5; }
+  .about { max-width: 980px; margin: 20px auto 0; color: #fff; font-size: 14px; opacity: .85; }
+  @media (prefers-reduced-motion: reduce) { .fill, #drop { transition: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>What’s in this photo?</h1>
+  <p>Drop in any picture and an AI model will tell you its best guesses, with how sure it is.</p>
+</header>
+
+<main>
+  <section class="panel">
+    <div id="drop" class="locked" tabindex="0" role="button" aria-label="Choose or drop an image">
+      <img id="preview" alt="Your uploaded photo">
+      <div class="hint">
+        <strong>Drop a photo here</strong>
+        <span>or click to choose one</span>
+      </div>
+    </div>
+    <input type="file" id="file" accept="image/*" hidden>
+  </section>
+
+  <section class="panel" aria-live="polite">
+    <div id="status">Loading the AI model… first time takes about a minute</div>
+    <div id="results"><p class="empty">Results show up here. Try a dog, a car, a banana, or a laptop.</p></div>
+  </section>
+</main>
+
+<p class="about">Runs entirely in your browser using the ResNet-50 model, trained to recognise 1,000 everyday things.</p>
+
+<script type="module">
+  import { pipeline } from 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2';
+
+  const drop = document.getElementById('drop');
+  const fileInput = document.getElementById('file');
+  const preview = document.getElementById('preview');
+  const results = document.getElementById('results');
+  const status = document.getElementById('status');
+
+  let classifier = null;
+
+  function setStatus(text, kind) {
+    status.textContent = text;
+    status.className = kind || '';
+  }
+
+  try {
+    classifier = await pipeline('image-classification', 'Xenova/resnet-50');
+    drop.classList.remove('locked');
+    drop.classList.add('ready');
+    setStatus('Model ready. Add a photo.', 'ok');
+  } catch (err) {
+    console.error(err);
+    setStatus('The model could not load. Check your internet and refresh the page.', 'err');
+  }
+
+  async function classify(file) {
+    if (!classifier || !file || !file.type.startsWith('image/')) {
+      if (file && classifier) setStatus('That file is not an image. Choose a JPG or PNG.', 'err');
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    preview.src = url;
+    preview.style.display = 'block';
+    drop.classList.add('has-image');
+    results.innerHTML = '';
+    setStatus('Looking at your photo…');
+    try {
+      const out = await classifier(url, { topk: 5 });
+      const name = l => l.split(',')[0];
+      const top = out[0];
+      const rest = out.slice(1);
+      results.innerHTML = `
+        <p class="guess-label">Best guess</p>
+        <p class="guess">${name(top.label)}</p>
+        <span class="guess-pct">${(top.score * 100).toFixed(1)}% sure</span>
+        <p class="guess-label">Other possibilities</p>
+        ${rest.map(r => {
+          const pct = (r.score * 100).toFixed(1);
+          return `<div class="row">
+            <div class="row-top"><span>${name(r.label)}</span><span>${pct}%</span></div>
+            <div class="track"><div class="fill" data-w="${pct}"></div></div>
+          </div>`;
+        }).join('')}`;
+      requestAnimationFrame(() => {
+        results.querySelectorAll('.fill').forEach(el => { el.style.width = Math.max(el.dataset.w, 1) + '%'; });
+      });
+      setStatus('Done. Drop another photo to try again.', 'ok');
+    } catch (err) {
+      console.error(err);
+      setStatus('Something went wrong with that image. Try a different one.', 'err');
+    }
+  }
+
+  drop.addEventListener('click', () => classifier && fileInput.click());
+  drop.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && classifier) { e.preventDefault(); fileInput.click(); } });
+  fileInput.addEventListener('change', () => classify(fileInput.files[0]));
+  ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', e => classify(e.dataTransfer.files[0]));
+</script>
+</body>
+</html>
